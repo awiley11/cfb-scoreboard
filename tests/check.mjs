@@ -157,19 +157,22 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
   {
     await load(page, INDEX, '#g=405');
     const tid = await page.evaluate(() => document.querySelector('.gpt[data-team]').dataset.team);
-    const comp = (id, abbr, home, score, win, rec, conf) => Object.assign({ id: String(id), homeAway: home ? 'home' : 'away', team: { abbreviation: abbr, shortDisplayName: abbr + ' U', location: abbr }, curatedRank: { current: 99 } },
-      score == null ? {} : { score: { value: score, displayValue: String(score) }, winner: win, record: [{ type: 'total', displayValue: rec }].concat(conf ? [{ type: 'vsconf', displayValue: conf }] : []) });
-    const ev = (id, date, type, wk, done, mine, theirs, rec, conf, note) => ({ id: String(id), date, shortName: 'X', timeValid: true, week: { number: wk }, seasonType: { type },
-      competitions: [{ neutralSite: type === 3, notes: note ? [{ headline: note }] : [], broadcasts: [{ media: { shortName: 'ESPN' } }],
-        status: { type: { state: done ? 'post' : 'pre', completed: done, shortDetail: done ? 'Final' : '' } },
-        competitors: [comp(tid, 'ME', true, done ? mine : null, mine > theirs, rec, conf), comp(9000 + +id, 'OP' + id, false, done ? theirs : null, theirs > mine)] }] });
-    const team = { abbreviation: 'ME', displayName: 'Fixture Team', recordSummary: '9-4', standingSummary: '3rd in Test' };
-    const weeks = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];   // week 9 is the bye
-    const regular = { season: { year: 2026, type: 3, displayName: '2026' }, team, events: weeks.map((wk, i) => ev(100 + wk, new Date(Date.UTC(2026, 8, 5 + (wk - 1) * 7, 20)).toISOString(), 2, wk, true, i % 3 ? 31 : 13, 20, (i + 1) + '-0', i > 3 ? '5-3' : '')) };
-    const post = { season: { year: 2026, type: 3, displayName: '2026' }, requestedSeason: { year: 2026, type: 3 }, team,
-      events: [ev(900, '2026-12-24T00:30Z', 3, 1, true, 27, 24, '9-4', '', 'Fixture Bowl'), ev(113, '2026-11-28T20:00Z', 2, 13, true, 31, 20, '12-0', '5-3')] };   // the second repeats a regular-season id: merged once
+    const fixture = tid => {
+      const comp = (id, abbr, home, score, win, rec, conf) => Object.assign({ id: String(id), homeAway: home ? 'home' : 'away', team: { abbreviation: abbr, shortDisplayName: abbr + ' U', location: abbr }, curatedRank: { current: 99 } },
+        score == null ? {} : { score: { value: score, displayValue: String(score) }, winner: win, record: [{ type: 'total', displayValue: rec }].concat(conf ? [{ type: 'vsconf', displayValue: conf }] : []) });
+      const ev = (id, date, type, wk, done, mine, theirs, rec, conf, note) => ({ id: String(id), date, shortName: 'X', timeValid: true, week: { number: wk }, seasonType: { type },
+        competitions: [{ neutralSite: type === 3, notes: note ? [{ headline: note }] : [], broadcasts: [{ media: { shortName: 'ESPN' } }],
+          status: { type: { state: done ? 'post' : 'pre', completed: done, shortDetail: done ? 'Final' : '' } },
+          competitors: [comp(tid, 'ME', true, done ? mine : null, mine > theirs, rec, conf), comp(9000 + +id, 'OP' + id, false, done ? theirs : null, theirs > mine)] }] });
+      const team = { abbreviation: 'ME', displayName: 'Fixture Team', recordSummary: '9-4', standingSummary: '3rd in Test' };
+      const weeks = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];   // week 9 is the bye
+      const regular = { season: { year: 2026, type: 3, displayName: '2026' }, team, events: weeks.map((wk, i) => ev(100 + wk, new Date(Date.UTC(2026, 8, 5 + (wk - 1) * 7, 20)).toISOString(), 2, wk, true, i % 3 ? 31 : 13, 20, (i + 1) + '-0', i > 3 ? '5-3' : '')) };
+      const post = { season: { year: 2026, type: 3, displayName: '2026' }, requestedSeason: { year: 2026, type: 3 }, team,
+        events: [ev(900, '2026-12-24T00:30Z', 3, 1, true, 27, 24, '9-4', '', 'Fixture Bowl'), ev(113, '2026-11-28T20:00Z', 2, 13, true, 31, 20, '12-0', '5-3')] };   // the second repeats a regular-season id: merged once
+      return { regular, post };
+    };
     const asked = []; let fail = 0;
-    await page.route('**/teams/*/schedule**', r => { const u = new URL(r.request().url()), type = +u.searchParams.get('seasontype'); asked.push(type);
+    await page.route('**/teams/*/schedule**', r => { const u = new URL(r.request().url()), type = +u.searchParams.get('seasontype'), { regular, post } = fixture(/teams\/([^/]+)\/schedule/.exec(u.pathname)[1]); asked.push(type);
       if (type === fail) return r.fulfill({ status: 500, headers: { 'access-control-allow-origin': '*' }, body: 'no' });
       return r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(type === 3 ? post : type === 2 ? regular : { events: [] }) }); });
     const run = async (drop) => { asked.length = 0; await page.evaluate(([id, drop]) => { if (drop) window.__cfb.sched.drop(id); window.__cfb.sched.live(id); }, [tid, drop]); await page.waitForTimeout(400); await page.clock.runFor(200); await page.waitForTimeout(100);
@@ -193,6 +196,16 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
     ok(r.n === 13 && r.wl === 12 && /HTTP 500/.test(r.cache.err), 'regular-season request fails: the last good copy stays up: ' + JSON.stringify({ n: r.n, err: r.cache.err }));
     r = await run(true);
     ok(r.n === 0 && /unavailable/.test(r.rec), 'regular-season request fails with nothing cached: unavailable, never a postseason-only table: ' + r.rec);
+    // v5.3: a team that is NOT in the slate gets a page from the same feed (#t=<id> is the link)
+    fail = 0;
+    await page.evaluate(() => { location.hash = '#t=77777'; }); await page.waitForTimeout(150); await page.clock.runFor(200); await page.waitForTimeout(50);   // let the demo's own (empty) answer land first
+    await page.evaluate(() => { window.__cfb.sched.drop('77777'); window.__cfb.sched.live('77777'); }); await page.waitForTimeout(400); await page.clock.runFor(200); await page.waitForTimeout(100);
+    const tp = await page.evaluate(() => ({ team: window.__cfb.team(), cls: document.getElementById('gp').className, head: document.getElementById('gph').innerText.replace(/\s+/g, ' '), rows: document.querySelectorAll('#gpc1 .sst tr').length - 1,
+      links: document.querySelectorAll('#gpc1 .sst tr[data-id]').length, c2: document.getElementById('gpc2').children.length, nav: getComputedStyle(document.querySelector('[data-gp=prev]')).display }));
+    ok(tp.team === '77777' && tp.cls === 'tp' && tp.rows === 14 && tp.c2 === 0 && tp.nav === 'none', 'a team outside the slate has a page: its whole season, no ‹ ›: ' + JSON.stringify({ rows: tp.rows, nav: tp.nav }));
+    ok(/Fixture Team/.test(tp.head) && /9-4 OVERALL/i.test(tp.head) && /5-3 TEST/i.test(tp.head) && /W3 STREAK/i.test(tp.head) && /Season complete/.test(tp.head) && /Last W 27–24 vs OP900 U/.test(tp.head) && /Fixture Bowl/.test(tp.head), 'team header: record, conference record named from the standing, streak, last game: ' + tp.head);
+    await page.screenshot({ path: path.join(OUT, 'team-page.png') });
+    await page.evaluate(() => { location.hash = '#g=405'; }); await page.waitForTimeout(150); await page.clock.runFor(200); await page.waitForTimeout(50);
     await page.unroute('**/teams/*/schedule**');
     const sl = await page.evaluate(() => [window.__cfb.slate(2, 7), window.__cfb.slate(3, 1), window.__cfb.slate(3, 999), window.__cfb.slate(4, 1)]);
     ok(sl[0].join() === 'Week 7,Wk 7' && sl[1].join() === 'Bowls,Bowls' && sl[2].join() === 'CFP,CFP' && sl[3][0] === 'Offseason', 'the slate is named Week N in the regular season, Bowls / CFP after it: ' + JSON.stringify(sl));
@@ -200,6 +213,67 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
     await page.evaluate(id => { window.__cfb.sched.drop(id); window.__cfb.rebuild(); }, tid); await page.waitForTimeout(100); await page.clock.runFor(200); await page.waitForTimeout(100);
     const demoPost = await page.evaluate(() => [...document.querySelectorAll('.sst tr')].filter(r => /^Post/.test(r.innerText)).map(r => r.innerText.replace(/\s+/g, ' ')));
     ok(demoPost.length === 2 && demoPost.every(t => /Demo Bowl/.test(t)), 'demo seasons end with a bowl row: ' + demoPost[0]);
+  }
+
+  // v5.3: team search (/) and the team page
+  {
+    await load(page, INDEX, '');
+    const settle = async () => { await page.waitForTimeout(150); await page.clock.runFor(300); await page.waitForTimeout(150); };
+    const noStatus = v => page.evaluate(v => { document.getElementById('status').style.display = v; }, v);   // out of the layout, not just invisible: its countdown changes width as the clock runs, and the ticker starts where it ends
+    await noStatus('none'); const before = await boardShot(page, path.join(OUT, 'board-before-search.png')); await noStatus('');
+    await page.keyboard.press('/'); await page.waitForTimeout(150);
+    const pn = await page.evaluate(() => ({ open: !document.getElementById('panel').hidden, tab: document.querySelector('#panel nav button.on').dataset.tab, focus: document.activeElement && document.activeElement.id, favs: document.querySelectorAll('#tlist .favrow').length }));
+    ok(pn.open && pn.tab === 'teams' && pn.focus === 'tsearch' && pn.favs >= 1, '/ opens the team search with the cursor in the box: ' + JSON.stringify(pn));
+    await page.keyboard.type('ore'); await page.waitForTimeout(100);
+    const found = await page.evaluate(() => ({ rows: [...document.querySelectorAll('#tlist .tl')].map(r => r.querySelector('.g').firstChild.textContent), favs: document.querySelectorAll('#tlist .favrow').length, usc: window.__cfb.matches('usc')[0], st: window.__cfb.matches('stan'), none: window.__cfb.matches('zzz').length }));
+    ok(found.rows[0] === 'Oregon' && found.rows[1] === 'Oregon State' && found.favs === 0, 'typing narrows the list, names that start with the text first: ' + found.rows.join(', '));
+    ok(found.usc === 'USC' && found.st[0] === 'Stanford' && found.none === 0, 'an abbreviation finds its team; a favorite is searchable too');
+    await page.screenshot({ path: path.join(OUT, 'team-search.png') });
+    await page.keyboard.press('Enter'); await settle();
+    const t1 = await page.evaluate(() => ({ panel: document.getElementById('panel').hidden, team: window.__cfb.team(), hash: location.hash, d: (window.__cfb.hist() || {}).d, head: document.getElementById('gph').innerText.replace(/\s+/g, ' '),
+      rows: document.querySelectorAll('#gpc1 .sst tr').length - 1, links: document.querySelectorAll('#gpc1 .sst tr[data-id]').length, live: !!document.querySelector('#gpc1 .sst tr.live'), ov: [document.getElementById('gpw').scrollWidth, document.getElementById('gpw').clientWidth] }));
+    ok(t1.panel && t1.team && t1.hash === '#t=' + t1.team && t1.d === 1, 'Enter opens the best match as a team page (#t=<id>): ' + JSON.stringify({ team: t1.team, hash: t1.hash, d: t1.d }));
+    ok(/Oregon/.test(t1.head) && /OVERALL/i.test(t1.head) && /Live vs Stanford/.test(t1.head) && /Next /.test(t1.head) && /Last /.test(t1.head), 'team header: record tiles, the live game, next and last: ' + t1.head);
+    ok(t1.rows >= 14 && t1.links === 1 && t1.live && t1.ov[0] <= t1.ov[1], 'the season table: every game, the slate game live from its tile and a link: ' + JSON.stringify({ rows: t1.rows, links: t1.links, live: t1.live }));
+    await page.screenshot({ path: path.join(OUT, 'team-page-demo.png') });
+    await page.locator('#gpc1 .sst tr[data-id]').click(); await settle();
+    const g1 = await page.evaluate(() => ({ team: window.__cfb.team(), hash: location.hash, d: (window.__cfb.hist() || {}).d, cls: document.getElementById('gp').className, secs: document.querySelectorAll('#gp .gps').length }));
+    ok(g1.team == null && /^#g=/.test(g1.hash) && g1.d === 2 && g1.cls === '' && g1.secs >= 5, 'a row opens that game on top of the team page: ' + JSON.stringify(g1));
+    await page.goBack(); await settle();
+    const t2 = await page.evaluate(() => ({ team: window.__cfb.team(), hash: location.hash, rows: document.querySelectorAll('#gpc1 .sst tr').length - 1 }));
+    ok(t2.team === t1.team && t2.hash === t1.hash && t2.rows === t1.rows, 'back returns to the team page');
+    await page.locator('#gpc1 .sst tr[data-id]').click(); await settle();
+    await page.locator('[data-gp=back]').click(); await settle();
+    const b1 = await page.evaluate(() => ({ hidden: document.getElementById('gp').hidden, hash: location.hash, st: window.__cfb.hist() }));
+    ok(b1.hidden && b1.hash === '' && b1.st == null, '← Board from a game opened off a team page goes to the board, not back to the team: ' + JSON.stringify(b1));
+    await noStatus('none'); const after = await boardShot(page, path.join(OUT, 'board-after-search.png')); await noStatus('');
+    const dd = await pixelDiff(before, after);
+    ok(dd.n === 0, 'board is pixel-identical after the search and the team page' + (dd.n > 0 ? ' (' + dd.n + ' px differ)' : ''));
+    // from a game page: the magnifier on the bar, a tap on a result, Esc
+    await page.locator('.card').first().click(); await settle();
+    await page.locator('[data-gp=find]').click(); await page.waitForTimeout(150);
+    ok(await page.evaluate(() => !document.getElementById('panel').hidden && document.activeElement.id === 'tsearch'), 'the magnifier on a stats page opens the search');
+    await page.keyboard.type('mich'); await page.waitForTimeout(100);
+    const kept = await page.evaluate(() => { window.__cfb.redraw(); const i = document.getElementById('tsearch'); return { v: i && i.value, focus: document.activeElement === i, rows: document.querySelectorAll('#tlist .tl').length, favs: document.querySelectorAll('#tlist .favrow').length }; });
+    ok(kept.v === 'mich' && kept.focus && kept.rows >= 1 && kept.favs === 0, 'a board refresh while typing leaves the search box alone: ' + JSON.stringify(kept));
+    await page.locator('#tlist .tl').first().click(); await settle();
+    const t3 = await page.evaluate(() => ({ team: window.__cfb.team(), d: (window.__cfb.hist() || {}).d, head: document.getElementById('gph').innerText }));
+    ok(t3.team && /Michigan/.test(t3.head) && t3.d === 1, 'picking a team from a game page replaces the page (one step above the board): ' + JSON.stringify({ team: t3.team, d: t3.d }));
+    await page.keyboard.press('ArrowRight'); await settle();
+    ok((await page.evaluate(() => window.__cfb.team())) === t3.team, 'the arrow keys do nothing on a team page');
+    await page.keyboard.press('Escape'); await settle();
+    ok(await page.evaluate(() => document.getElementById('gp').hidden && location.hash === ''), 'Esc closes the team page');
+    // a favorite's name in the Teams tab is a link too
+    await page.keyboard.press('/'); await page.waitForTimeout(150);
+    ok((await page.evaluate(() => document.getElementById('tsearch').value)) === '', 'the search starts empty each time it opens');
+    await page.locator('#tlist .favrow .g').first().click(); await settle();
+    ok(/Stanford/.test(await page.evaluate(() => document.getElementById('gph').innerText)), 'a favorite\'s name opens its team page');
+    await page.keyboard.press('Escape'); await settle();
+    // deep link
+    await load(page, INDEX, '#t=' + t1.team);
+    ok((await page.evaluate(() => window.__cfb.team())) === t1.team && (await page.locator('#gpc1 .sst tr').count()) > 12, 'a link straight to a team (#t=) opens its page');
+    await page.locator('[data-gp=back]').click(); await settle();
+    ok(await page.evaluate(() => document.getElementById('gp').hidden && location.hash === ''), '← Board from a linked team page shows the board');
   }
 
   ok(errors.length === 0, 'no page errors on desktop' + (errors.length ? ': ' + errors.join(' | ') : ''));
@@ -240,6 +314,17 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
   ok(during.s.hover != null && during.l !== before.l, 'a finger drag scrubs: ' + during.l);
   ok(afterT.s.pin != null && afterT.s.hover == null, 'lifting the finger leaves the cursor pinned');
   await page.screenshot({ path: path.join(OUT, 'phone-game.png') });
+  // v5.3: team search from the tap bar
+  await load(page, INDEX, '');
+  await page.locator('#mb [data-k="/"]').tap(); await page.waitForTimeout(150);
+  ok(await page.evaluate(() => !document.getElementById('panel').hidden && document.activeElement.id === 'tsearch'), 'phone: the magnifier in the tap bar opens the team search');
+  await page.keyboard.type('ore'); await page.waitForTimeout(100);
+  await page.locator('#tlist .tl').first().tap(); await page.waitForTimeout(150); await page.clock.runFor(300); await page.waitForTimeout(150);
+  const ptp = await page.evaluate(() => { const w = document.getElementById('gpw'); return { team: window.__cfb.team(), rows: document.querySelectorAll('#gpc1 .sst tr').length - 1, ov: [w.scrollWidth, w.clientWidth], cells: document.querySelectorAll('.tpk div').length }; });
+  ok(ptp.team && ptp.rows >= 14 && ptp.cells === 5 && ptp.ov[0] <= ptp.ov[1], 'phone: a tap on a result opens the team page, no horizontal overflow: ' + JSON.stringify(ptp));
+  await page.screenshot({ path: path.join(OUT, 'phone-team.png') });
+  const fb = await page.evaluate(() => { document.querySelector('[data-gp=back]').click(); const f = document.getElementById('foot'); return [f.scrollWidth, f.clientWidth]; });
+  ok(fb[0] <= fb[1], 'phone: the tap bar still fits with the magnifier');
   ok(errors.length === 0, 'no page errors on the phone' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
 }
