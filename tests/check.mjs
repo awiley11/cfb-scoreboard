@@ -276,6 +276,37 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
     ok(await page.evaluate(() => document.getElementById('gp').hidden && location.hash === ''), '← Board from a linked team page shows the board');
   }
 
+  // v5.3.1: the team list is the FBS, read from the standings feed (conferences → teams, the Sun Belt's under its divisions)
+  {
+    await load(page, INDEX, '');
+    const T = (id, loc, nick, abbr) => ({ team: { id: String(id), location: loc, name: nick, abbreviation: abbr, displayName: loc + ' ' + nick, shortDisplayName: loc, logos: [{ href: 'https://a.espncdn.com/i/teamlogos/ncaa/500/' + id + '.png' }] }, stats: [] });
+    const filler = (n, base) => Array.from({ length: n }, (_, i) => T(base + i, 'Filler ' + (base + i), 'Team', 'F' + (base + i)));
+    const standings = { id: '80', name: 'FBS', children: [
+      { id: '17', name: 'Mountain West Conference', abbreviation: 'mwest', standings: { entries: [T(2751, 'Wyoming', 'Cowboys', 'WYO'), T(2005, 'Air Force', 'Falcons', 'AFA')].concat(filler(30, 5000)) } },
+      { id: '8', name: 'Southeastern Conference', abbreviation: 'sec', standings: { entries: [T(333, 'Alabama', 'Crimson Tide', 'ALA'), T(2751, 'Wyoming', 'Cowboys', 'WYO')].concat(filler(30, 6000)) } },
+      { id: '37', name: 'Sun Belt Conference', abbreviation: 'belt', children: [{ id: '50', name: 'Sun Belt - East', standings: { entries: [T(256, 'James Madison', 'Dukes', 'JMU')] } }, { id: '51', name: 'Sun Belt - West', standings: { entries: [T(326, 'Texas State', 'Bobcats', 'TXST')] } }] }] };
+    let teamsFail = false; const askedT = [];
+    await page.route('**/college-football/standings**', r => { askedT.push(r.request().url()); return teamsFail ? r.fulfill({ status: 503, headers: { 'access-control-allow-origin': '*' }, body: 'no' }) : r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(standings) }); });
+    teamsFail = true;
+    await page.keyboard.press('/'); await page.waitForTimeout(100);
+    await page.evaluate(() => window.__cfb.teams.load()); await page.waitForTimeout(300);
+    const failed = await page.evaluate(() => ({ err: window.__cfb.teams.err(), note: (document.querySelector('#tlist .note') || {}).innerText, rows: document.querySelectorAll('#tlist .tl').length }));
+    ok(/HTTP 503/.test(failed.err) && /did not load/.test(failed.note || '') && failed.rows > 5, 'a team list that does not load says so and the slate\'s teams stay searchable: ' + failed.note);
+    teamsFail = false;
+    await page.evaluate(() => window.__cfb.teams.load()); await page.waitForTimeout(300);
+    const got = await page.evaluate(() => { const L = window.__cfb.teams.list() || []; const by = n => L.find(t => t.name === n) || {}; return { n: L.length, wyo: by('Wyoming'), jmu: by('James Madison').conf, txst: by('Texas State').conf, ala: by('Alabama').conf, note: [...document.querySelectorAll('#tlist .note')].map(n => n.innerText).join(' | '), saved: !!localStorage.getItem('cfbboard.teams.v2'), old: localStorage.getItem('cfbboard.teams.v1') }; });
+    ok(/apis\/v2\/sports\/football\/college-football\/standings\?group=80/.test(askedT[0] || '') && got.n === 65 && got.saved && got.old == null && !/slate/.test(got.note), 'the team list comes from the standings feed, each team once, and is saved: ' + got.n + ' teams');
+    ok(got.wyo.conf === '17' && got.wyo.full === 'Wyoming Cowboys' && got.ala === '8' && got.jmu === '37' && got.txst === '37', 'every team carries its conference — a division\'s teams their conference\'s: ' + JSON.stringify([got.wyo.conf, got.ala, got.jmu, got.txst]));
+    await page.keyboard.type('wyo'); await page.waitForTimeout(100);
+    ok((await page.evaluate(() => [...document.querySelectorAll('#tlist .tl .g')].map(g => g.firstChild.textContent).join())) === 'Wyoming', 'a team with no game in the slate is found');
+    await page.keyboard.press('Enter'); await page.waitForTimeout(150); await page.clock.runFor(300); await page.waitForTimeout(100);
+    const wy = await page.evaluate(() => ({ team: window.__cfb.team(), head: document.getElementById('gph').innerText.replace(/\s+/g, ' '), logo: (document.querySelector('#gph img') || {}).src }));
+    ok(wy.team === '2751' && /Wyoming Cowboys/.test(wy.head) && /2751\.png/.test(wy.logo || ''), 'its page opens under its full name and logo: ' + wy.head);
+    await page.unroute('**/college-football/standings**');
+    await page.evaluate(() => window.__cfb.teams.forget());
+    await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+  }
+
   ok(errors.length === 0, 'no page errors on desktop' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
 }
