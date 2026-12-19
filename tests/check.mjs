@@ -152,6 +152,56 @@ async function pixelDiff(a, b, outFile) {   // pixelmatch when it is installed (
   ok(/applied/i.test(got.msg) && got.hash === '' && got.s.favorites.length >= 1, 'settings link applies on a fresh browser and clears the hash');
   await ctx2.close();
 
+  // v5.2: the season feed answers with one season type per request — the page asks for regular season AND postseason and
+  // merges them. The network path runs here against a fixture in ESPN's shape (the route below answers the two requests).
+  {
+    await load(page, INDEX, '#g=405');
+    const tid = await page.evaluate(() => document.querySelector('.gpt[data-team]').dataset.team);
+    const comp = (id, abbr, home, score, win, rec, conf) => Object.assign({ id: String(id), homeAway: home ? 'home' : 'away', team: { abbreviation: abbr, shortDisplayName: abbr + ' U', location: abbr }, curatedRank: { current: 99 } },
+      score == null ? {} : { score: { value: score, displayValue: String(score) }, winner: win, record: [{ type: 'total', displayValue: rec }].concat(conf ? [{ type: 'vsconf', displayValue: conf }] : []) });
+    const ev = (id, date, type, wk, done, mine, theirs, rec, conf, note) => ({ id: String(id), date, shortName: 'X', timeValid: true, week: { number: wk }, seasonType: { type },
+      competitions: [{ neutralSite: type === 3, notes: note ? [{ headline: note }] : [], broadcasts: [{ media: { shortName: 'ESPN' } }],
+        status: { type: { state: done ? 'post' : 'pre', completed: done, shortDetail: done ? 'Final' : '' } },
+        competitors: [comp(tid, 'ME', true, done ? mine : null, mine > theirs, rec, conf), comp(9000 + +id, 'OP' + id, false, done ? theirs : null, theirs > mine)] }] });
+    const team = { abbreviation: 'ME', displayName: 'Fixture Team', recordSummary: '9-4', standingSummary: '3rd in Test' };
+    const weeks = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];   // week 9 is the bye
+    const regular = { season: { year: 2026, type: 3, displayName: '2026' }, team, events: weeks.map((wk, i) => ev(100 + wk, new Date(Date.UTC(2026, 8, 5 + (wk - 1) * 7, 20)).toISOString(), 2, wk, true, i % 3 ? 31 : 13, 20, (i + 1) + '-0', i > 3 ? '5-3' : '')) };
+    const post = { season: { year: 2026, type: 3, displayName: '2026' }, requestedSeason: { year: 2026, type: 3 }, team,
+      events: [ev(900, '2026-12-24T00:30Z', 3, 1, true, 27, 24, '9-4', '', 'Fixture Bowl'), ev(113, '2026-11-28T20:00Z', 2, 13, true, 31, 20, '12-0', '5-3')] };   // the second repeats a regular-season id: merged once
+    const asked = []; let fail = 0;
+    await page.route('**/teams/*/schedule**', r => { const u = new URL(r.request().url()), type = +u.searchParams.get('seasontype'); asked.push(type);
+      if (type === fail) return r.fulfill({ status: 500, headers: { 'access-control-allow-origin': '*' }, body: 'no' });
+      return r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(type === 3 ? post : type === 2 ? regular : { events: [] }) }); });
+    const run = async (drop) => { asked.length = 0; await page.evaluate(([id, drop]) => { if (drop) window.__cfb.sched.drop(id); window.__cfb.sched.live(id); }, [tid, drop]); await page.waitForTimeout(400); await page.clock.runFor(200); await page.waitForTimeout(100);
+      return page.evaluate(id => { const d = document.querySelector('details[data-k="ssn' + id + '"]'); const rows = [...d.querySelectorAll('.sst tr')].slice(1);
+        return { wl: rows.filter(r => /\b[wl]\b/.test(r.className)).length, bye: rows.filter(r => r.classList.contains('bye')).length, n: rows.length, first: rows[0] ? rows[0].innerText.replace(/\s+/g, ' ') : '', last: rows.length ? rows[rows.length - 1].innerText.replace(/\s+/g, ' ') : '',
+          rec: d.querySelector('.rec').innerText, cache: window.__cfb.sched.get(id) }; }, tid); };
+    const urls = await page.evaluate(id => window.__cfb.sched.urls(id), tid);
+    ok(urls.length === 2 && /seasontype=2$/.test(urls[0]) && /seasontype=3$/.test(urls[1]), 'the season feed is asked for regular season and postseason: ' + urls.map(u => u.split('/').pop()).join(' , '));
+    let r = await run(true);
+    ok(asked.slice().sort().join() === '2,3', 'both requests go out: ' + asked.join());
+    ok(r.n === 14 && r.wl === 13 && r.bye === 1, 'regular season (12 results + the bye) and the bowl are one table, a repeated game counted once: ' + JSON.stringify({ n: r.n, wl: r.wl, bye: r.bye }));
+    ok(/^1 /.test(r.first) && /^Post/.test(r.last) && /Fixture Bowl/.test(r.last) && /W 27–24/.test(r.last), 'week 1 first, the bowl last with its name and result: ' + r.first + ' | ' + r.last);
+    ok(/9-4/.test(r.rec) && /5-3/.test(r.rec) && /W\d+/.test(r.rec), 'summary line keeps the conference record after a bowl: ' + r.rec);
+    ok(r.cache && !r.cache.partial && !r.cache.err, 'a full answer is not marked partial');
+    await page.screenshot({ path: path.join(OUT, 'game-season-post.png') });
+    fail = 3; r = await run(false);
+    ok(r.n === 14 && /Fixture Bowl/.test(r.last) && r.cache.partial === true, 'postseason request fails on a refresh: the bowl row already on screen stays, marked for a retry: ' + JSON.stringify({ n: r.n, partial: r.cache.partial }));
+    r = await run(true);
+    ok(r.n === 13 && r.wl === 12 && r.cache.partial === true && !r.cache.err, 'postseason request fails with nothing cached: the regular season still shows, marked for a retry: ' + JSON.stringify({ n: r.n, wl: r.wl, partial: r.cache.partial }));
+    fail = 2; r = await run(false);
+    ok(r.n === 13 && r.wl === 12 && /HTTP 500/.test(r.cache.err), 'regular-season request fails: the last good copy stays up: ' + JSON.stringify({ n: r.n, err: r.cache.err }));
+    r = await run(true);
+    ok(r.n === 0 && /unavailable/.test(r.rec), 'regular-season request fails with nothing cached: unavailable, never a postseason-only table: ' + r.rec);
+    await page.unroute('**/teams/*/schedule**');
+    const sl = await page.evaluate(() => [window.__cfb.slate(2, 7), window.__cfb.slate(3, 1), window.__cfb.slate(3, 999), window.__cfb.slate(4, 1)]);
+    ok(sl[0].join() === 'Week 7,Wk 7' && sl[1].join() === 'Bowls,Bowls' && sl[2].join() === 'CFP,CFP' && sl[3][0] === 'Offseason', 'the slate is named Week N in the regular season, Bowls / CFP after it: ' + JSON.stringify(sl));
+    // demo season: the bowl row follows week 13 (the page was not reloaded — drop the fixture and let the demo schedule back in)
+    await page.evaluate(id => { window.__cfb.sched.drop(id); window.__cfb.rebuild(); }, tid); await page.waitForTimeout(100); await page.clock.runFor(200); await page.waitForTimeout(100);
+    const demoPost = await page.evaluate(() => [...document.querySelectorAll('.sst tr')].filter(r => /^Post/.test(r.innerText)).map(r => r.innerText.replace(/\s+/g, ' ')));
+    ok(demoPost.length === 2 && demoPost.every(t => /Demo Bowl/.test(t)), 'demo seasons end with a bowl row: ' + demoPost[0]);
+  }
+
   ok(errors.length === 0, 'no page errors on desktop' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
 }
